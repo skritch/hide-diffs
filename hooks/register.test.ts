@@ -342,10 +342,9 @@ test('terminal: a finished command folds to one line and drops its output', asyn
 
   const row = await $.ui.mount({ plugin: 'hide-diffs', surface: 'terminal', component: 'ToolUse', props })
   const drawn = await texts(row)
-  expect(drawn).toContain('Bash')
-  expect(drawn).toContain('(cd C:/x && grep -rn "a" src)')
+  // The engine's own row stays, so its spacing from the text above does too.
+  expect(drawn).toContain('● Bash(cd C:/x && grep -rn "a" src)')
   expect(drawn).toContain('3 lines')
-  expect(drawn.some(t => t.startsWith('● Bash('))).toBe(false)
 
   const result = await $.ui.mount({
     plugin: 'hide-diffs',
@@ -361,10 +360,10 @@ test('terminal: a long command is cut to fit the line', async ($, on) => {
   const long = `grep -rn ${'x'.repeat(300)}`
   const row = await $.ui.mount({ plugin: 'hide-diffs', surface: 'terminal', component: 'ToolUse', props: bashUse({ command: long }, { output: shellOutput('') }) })
   const drawn = await texts(row)
-  const label = drawn.find(t => t.startsWith('(grep'))
+  const label = drawn.find(t => t.startsWith('● Bash(grep'))
   expect(label?.endsWith('…)')).toBe(true)
   // The dot, name, command and outcome fit in 80 columns, less the indent a group adds.
-  expect(`● Bash${label}  ⎿  no output`.length).toBeLessThanOrEqual(74)
+  expect(`${label}  ⎿  no output`.length).toBeLessThanOrEqual(74)
 })
 
 test('terminal: a failed command shows its first error line in red', async ($, on) => {

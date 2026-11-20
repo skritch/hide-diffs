@@ -491,8 +491,8 @@ export const register: Register = (on, options) => {
     )
   })
 
-  // Folded commands: a finished shell call draws one line of its own, `● Bash(cmd…)  ⎿  16 lines`,
-  // and its output is dropped; a running one keeps the engine's row, its command cut to one line.
+  // Folded commands: a finished shell call is one line, `● Bash(cmd…)  ⎿  16 lines`, and its output
+  // is dropped; a running one keeps the engine's row as is. Either way the command is cut to one line.
   // A command whose file changes are on show (ctrl+q) stays whole.
   on('ui.render', { component: 'ToolUse' }, async ($, e, next) => {
     if (e.surface !== 'terminal' || !SHELL_TOOLS.has(e.props.tool) || e.props.isInterrupted) return next(e)
@@ -517,21 +517,24 @@ export const register: Register = (on, options) => {
     const files = edits ? plural(edits.files.length + edits.moreFiles, 'file') : ''
     const tail = `  ⎿  ${outcome.text}${change ? ` · ${lead}${files} ${summarize(change)}` : ''}`
     const fitted = fitWidth(command, Math.max(12, width - textWidth(head) - textWidth(tail)))
+    // Keep the engine's row, so its spacing from the text above and its status dot stay; it is
+    // handed no output, so a row in an unfolded group draws none inline. The tail is laid after it.
+    const row = await next({ ...e, props: { ...e.props, input: { ...input, command: fitted }, output: undefined } })
     const { Box, Text } = $.ui.resolve(e)
     return (
       <Box>
-        <Text color={outcome.isError ? 'error' : 'success'}>● </Text>
-        <Text bold>{e.props.tool}</Text>
-        <Text>({fitted})</Text>
-        <Text dimColor>  ⎿  </Text>
-        {outcome.isError ? <Text color="error">{outcome.text}</Text> : <Text dimColor>{outcome.text}</Text>}
-        {change ? (
-          <Text dimColor>
-            {' · '}
-            {lead}
-            {files} {coloredSummary(Text, change)}
-          </Text>
-        ) : null}
+        {row}
+        <Box position="absolute" bottom={0} left={textWidth(`● ${e.props.tool}(${fitted})`)}>
+          <Text dimColor>  ⎿  </Text>
+          {outcome.isError ? <Text color="error">{outcome.text}</Text> : <Text dimColor>{outcome.text}</Text>}
+          {change ? (
+            <Text dimColor>
+              {' · '}
+              {lead}
+              {files} {coloredSummary(Text, change)}
+            </Text>
+          ) : null}
+        </Box>
       </Box>
     )
   })
