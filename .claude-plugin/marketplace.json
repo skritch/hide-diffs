@@ -9,7 +9,7 @@
     {
       "name": "hide-diffs",
       "source": "./",
-      "description": "One-line summaries instead of full diffs (ctrl+q), and shell commands folded to one line (alt+q)"
+      "description": "One-line summaries instead of full diffs, and shell commands folded to one line; click one to open it"
     }
   ]
 }

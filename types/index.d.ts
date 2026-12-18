@@ -1,4 +1,5 @@
-export type SessionTally = { files: string[]; added: number; removed: number }
+// Rows the person clicked open (true) or shut (false), keyed by tool_use_id or a run's `group-<id>`.
+export type OpenedRows = Record<string, boolean>
 // The lines one finished call added and removed, keyed by its tool_use_id.
 export type CallChanges = Record<string, { added: number; removed: number }>
 // What a folded shell command's line says of its result (`16 lines`, `Exit code 1`).
@@ -10,10 +11,9 @@ declare module 'claude-code' {
   interface PluginState {
     'hide-diffs': {
       isHiding: boolean
-      tally: SessionTally
+      opened: OpenedRows
       startRoot: string | null
       changes: CallChanges
-      isFoldingCommands: boolean
       outcomes: CommandOutcomes
     }
   }

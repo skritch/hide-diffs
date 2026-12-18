@@ -3,16 +3,6 @@ import { expect, test } from 'claude-code/testing'
 import type { Engine, TestBody } from 'claude-code/testing'
 
 const SURFACES = ['terminal', 'desktop'] as const
-const ABOVE_PROMPT = {
-  hasSurvey: false,
-  isCollapsed: false,
-  isWorking: false,
-  maxRows: 10,
-  bodyColumns: 80,
-  scroll: { offset: 0, bodyRows: 10 },
-  view: {},
-}
-
 function editOutput(filePath: string, added: number) {
   return {
     filePath,
@@ -79,28 +69,6 @@ for (const surface of SURFACES) {
 
     expect(await ui.find({ text: 'full diff' })).toBeUndefined()
   })
-
-  test(`${surface}: the switch tallies edits and its press is saved`, async ($, on) => {
-    on('tool.call', { tool: 'Edit' }, () => ({ result: editOutput('C:/repo/a.ts', 6) }))
-    const store = new Map<string, unknown>()
-    on('store.get', ($, e) => ({ value: store.get(e.key) }))
-    on('store.set', ($, e) => {
-      store.set(e.key, e.value)
-      return { value: undefined }
-    })
-
-    await $.tool.call({ tool: 'Edit', file_path: 'C:/repo/a.ts', old_string: 'old', new_string: 'new' })
-    await $.tool.call({ tool: 'Edit', file_path: 'C:/repo/a.ts', old_string: 'old', new_string: 'new' })
-
-    const ui = await $.ui.mount({ plugin: 'hide-diffs', surface, component: 'AbovePrompt', props: ABOVE_PROMPT })
-    const label = String((await ui.find({ key: 'toggle-diffs' }))?.props.label)
-    expect(label).toContain('Diffs hidden')
-    expect((await ui.findAll({ type: 'Text' })).some(t => t.text.includes('1 file (+12 −2) this session'))).toBe(true)
-
-    await ui.press({ key: 'toggle-diffs' })
-    expect(String((await ui.find({ key: 'toggle-diffs' }))?.props.label)).toContain('Diffs shown')
-    expect(store.get('isHiding')).toBe(false)
-  })
 }
 
 for (const surface of SURFACES) {
@@ -155,55 +123,6 @@ for (const surface of SURFACES) {
 }
 
 for (const surface of SURFACES) {
-  test(`${surface}: showing diffs unfolds a folded run of edits`, async ($, on) => {
-    const store = new Map<string, unknown>()
-    on('store.get', ($, e) => ({ value: store.get(e.key) }))
-    on('store.set', ($, e) => {
-      store.set(e.key, e.value)
-      return { value: undefined }
-    })
-    on('ui.render', { component: 'ToolGroup' }, ($, e) =>
-      h($.ui.resolve(e).Text, {}, e.props.isExpanded ? 'expanded' : 'folded') as RenderElement,
-    )
-
-    const call = { tool: 'Edit', input: {}, isRunning: false, isErrored: false, isInterrupted: false }
-    const group = await $.ui.mount({
-      plugin: 'hide-diffs',
-      surface,
-      component: 'ToolGroup',
-      props: { calls: [call, call], isActive: false, isExpanded: false },
-    })
-    expect(await group.find({ text: 'folded' })).toBeDefined()
-
-    const band = await $.ui.mount({ plugin: 'hide-diffs', surface, component: 'AbovePrompt', props: ABOVE_PROMPT })
-    await band.press({ key: 'toggle-diffs' })
-    expect(await group.find({ text: 'expanded' })).toBeDefined()
-
-    await band.press({ key: 'toggle-diffs' })
-    expect(await group.find({ text: 'folded' })).toBeDefined()
-  })
-
-  test(`${surface}: a run of reads stays folded with diffs shown`, async ($, on) => {
-    on('store.set', () => ({ value: undefined }))
-    on('ui.render', { component: 'ToolGroup' }, ($, e) =>
-      h($.ui.resolve(e).Text, {}, e.props.isExpanded ? 'expanded' : 'folded') as RenderElement,
-    )
-    const band = await $.ui.mount({ plugin: 'hide-diffs', surface, component: 'AbovePrompt', props: ABOVE_PROMPT })
-    await band.press({ key: 'toggle-diffs' })
-    expect(String((await band.find({ key: 'toggle-diffs' }))?.props.label)).toContain('Diffs shown')
-
-    const call = { tool: 'Read', input: {}, isRunning: false, isErrored: false, isInterrupted: false }
-    const group = await $.ui.mount({
-      plugin: 'hide-diffs',
-      surface,
-      component: 'ToolGroup',
-      props: { calls: [call], isActive: false, isExpanded: false },
-    })
-    expect(await group.find({ text: 'folded' })).toBeDefined()
-  })
-}
-
-for (const surface of SURFACES) {
   test(`${surface}: an empty icon setting leaves the summary bare`, { options: { icon: '' } }, async ($, on) => {
     on('session.root', () => ({ value: 'C:/repo' }))
     on('ui.render', { component: 'ToolResult' }, ($, e) => h($.ui.resolve(e).Text, {}, 'full diff') as RenderElement)
@@ -214,8 +133,8 @@ for (const surface of SURFACES) {
       component: 'ToolResult',
       props: { tool_use_id: 'i', tool: 'Edit', isErrored: false, output: editOutput('C:/repo/a.ts', 6) },
     })
-    expect((await ui.findAll({ type: 'Text' })).some(t => t.text.startsWith('Changed a.ts:12'))).toBe(true)
-    expect((await ui.findAll({ type: 'Text' })).some(t => t.text.includes('🔶'))).toBe(false)
+    expect((await ui.findAll({ type: 'Button' })).some(t => t.text.startsWith('Changed a.ts:12'))).toBe(true)
+    expect((await ui.findAll({ type: 'Button' })).some(t => t.text.includes('🔶'))).toBe(false)
   })
 }
 
@@ -260,7 +179,7 @@ for (const surface of SURFACES) {
 
     const row = await $.ui.mount({ plugin: 'hide-diffs', surface, component: 'ToolUse', props: toolUse(created) })
     expect(await row.find({ text: '● Write(src/a.ts)' })).toBeDefined()
-    expect((await row.findAll({ type: 'Text' })).some(t => t.text.includes('🔶 (+12 −0)'))).toBe(true)
+    expect((await row.findAll({ type: 'Button' })).some(t => t.text.includes('🔶 (+12 −0)'))).toBe(true)
     // Laid over the row's last line, 2 columns past `● Write(src/a.ts)`, leaving the row whole.
     const overlay = (await row.findAll({ type: 'Box' })).find(b => b.props.position === 'absolute')
     expect(overlay?.props.left).toBe('● Write(src/a.ts)'.length + 2)
@@ -279,7 +198,7 @@ for (const surface of SURFACES) {
     on('ui.render', { component: 'ToolUse' }, ($, e) => h($.ui.resolve(e).Text, {}, '● Write(src/a.ts)') as RenderElement)
 
     const row = await $.ui.mount({ plugin: 'hide-diffs', surface, component: 'ToolUse', props: toolUse(created) })
-    expect((await row.findAll({ type: 'Text' })).some(t => t.text.includes('(+12'))).toBe(false)
+    expect((await row.findAll({ type: 'Button' })).some(t => t.text.includes('(+12'))).toBe(false)
   })
 }
 
@@ -297,22 +216,20 @@ for (const surface of SURFACES) {
       component: 'ToolUse',
       props: { tool_use_id: 'live', tool: 'Edit', input: { file_path: 'C:/repo/README.md', old_string: 'old' }, isRunning: false, isErrored: false, isInterrupted: false },
     })
-    expect((await row.findAll({ type: 'Text' })).some(t => t.text.includes('🔶 (+2 −1)'))).toBe(true)
+    expect((await row.findAll({ type: 'Button' })).some(t => t.text.includes('🔶 (+2 −1)'))).toBe(true)
   })
 }
 
-for (const surface of SURFACES) {
+{
+  // On the terminal the folded command's own line carries its file changes.
+  const surface = 'desktop'
   test(`${surface}: compact mode keeps a shell command's summary line`, { options: { compact: true, smallDiffLines: 0 } }, async ($, on) => {
     on('session.root', () => ({ value: 'C:/repo' }))
     on('ui.render', { component: 'ToolResult' }, ($, e) => h($.ui.resolve(e).Text, {}, 'output') as RenderElement)
 
-    on('store.set', () => ({ value: undefined }))
-    const band = await $.ui.mount({ plugin: 'hide-diffs', surface, component: 'AbovePrompt', props: ABOVE_PROMPT })
-    await band.press({ key: 'toggle-commands' })
-
     const output = { stdout: '', stderr: '', bashEditDiff: { files: [{ filePath: 'C:/repo/a.ts', hunks: [{ lines: ['+x', '-y'] }] }], moreFiles: 0 } }
     const ui = await $.ui.mount({ plugin: 'hide-diffs', surface, component: 'ToolResult', props: { tool_use_id: 'b', tool: 'Bash', isErrored: false, output } })
-    expect((await ui.findAll({ type: 'Text' })).some(t => t.text.includes('Changed 1 file'))).toBe(true)
+    expect((await ui.findAll({ type: 'Button' })).some(t => t.text.includes('Changed 1 file'))).toBe(true)
   })
 }
 
@@ -400,26 +317,6 @@ test('terminal: the files a command changed ride on its folded line', async ($, 
   expect((await texts(row)).some(t => t.includes('🔶 1 file (+2 −1)'))).toBe(true)
 })
 
-test('terminal: alt+q shows commands in full and the choice is saved', async ($, on) => {
-  drawCommand(on)
-  const store = new Map<string, unknown>()
-  on('store.set', ($, e) => {
-    store.set(e.key, e.value)
-    return { value: undefined }
-  })
-  const props = bashUse({ command: 'ls' }, { output: shellOutput('a\n') })
-  const row = await $.ui.mount({ plugin: 'hide-diffs', surface: 'terminal', component: 'ToolUse', props })
-  expect(await texts(row)).toContain('1 line')
-
-  const band = await $.ui.mount({ plugin: 'hide-diffs', surface: 'terminal', component: 'AbovePrompt', props: ABOVE_PROMPT })
-  expect((await band.find({ key: 'toggle-commands' }))?.props.action).toBe('settings:periodWeek')
-  await band.press({ key: 'toggle-commands' })
-
-  expect(await texts(row)).toContain('● Bash(ls)')
-  expect(store.get('isFoldingCommands')).toBe(false)
-  expect(String((await band.find({ key: 'toggle-commands' }))?.props.label)).toContain('Commands shown')
-})
-
 test('desktop: commands are drawn as the engine draws them', async ($, on) => {
   drawCommand(on)
   const props = bashUse({ command: 'ls' }, { output: shellOutput('a\n') })
@@ -427,7 +324,8 @@ test('desktop: commands are drawn as the engine draws them', async ($, on) => {
   expect(await texts(row)).toContain('● Bash(ls)')
 })
 
-test('/diffs hide and /diffs show set the switch and save it; bare /diffs reports it', async ($, on) => {
+test('/diffs hide and /diffs show set the default and save it; bare /diffs reports it', async ($, on) => {
+  on('ui.render', { component: 'ToolResult' }, ($, e) => h($.ui.resolve(e).Text, {}, 'full diff') as RenderElement)
   const registered: string[] = []
   on('command.register', ($, e) => {
     registered.push(e.name)
@@ -444,8 +342,13 @@ test('/diffs hide and /diffs show set the switch and save it; bare /diffs report
   await $.session.start({ cwd: 'C:/repo', surface: 'terminal', isInteractive: true })
   expect(registered).toEqual(['diffs'])
 
-  const band = await $.ui.mount({ plugin: 'hide-diffs', surface: 'terminal', component: 'AbovePrompt', props: ABOVE_PROMPT })
-  const label = async () => String((await band.find({ key: 'toggle-diffs' }))?.props.label)
+  const ui = await $.ui.mount({
+    plugin: 'hide-diffs',
+    surface: 'terminal',
+    component: 'ToolResult',
+    props: { tool_use_id: 'd', tool: 'Edit', isErrored: false, output: editOutput('C:/repo/a.ts', 6) },
+  })
+  const isShown = async () => (await ui.find({ text: 'full diff' })) !== undefined
   const run = (args: string) =>
     $.command.run({
       command: 'diffs',
@@ -454,99 +357,145 @@ test('/diffs hide and /diffs show set the switch and save it; bare /diffs report
       presentation: { isFullscreen: false, columns: 80 },
     })
 
-  // [args, reply, saved, band label]: setting the state it already has just confirms it.
-  const cases: [string, string, unknown, string][] = [
-    ['show', 'Diffs shown', false, 'Diffs shown'],
-    ['show', 'Diffs shown', false, 'Diffs shown'],
-    [' Hide ', 'Diffs hidden', true, 'Diffs hidden'],
-    ['', 'Diffs hidden. Usage: /diffs hide or /diffs show', true, 'Diffs hidden'],
-    ['nope', 'Diffs hidden. Usage: /diffs hide or /diffs show', true, 'Diffs hidden'],
+  // [args, reply, saved, diff drawn]: setting the state it already has just confirms it.
+  const cases: [string, string, unknown, boolean][] = [
+    ['show', 'Diffs shown', false, true],
+    ['show', 'Diffs shown', false, true],
+    [' Hide ', 'Diffs hidden', true, false],
+    ['', 'Diffs hidden. Usage: /diffs hide or /diffs show', true, false],
+    ['nope', 'Diffs hidden. Usage: /diffs hide or /diffs show', true, false],
   ]
   for (const [args, text, saved, shown] of cases) {
     expect((await run(args)).text).toBe(text)
-    expect(store.get('isHiding')).toBe(saved)
-    expect(await label()).toContain(shown)
+    expect(store.get('diffsStartHidden')).toBe(saved)
+    expect(await isShown()).toBe(shown)
   }
+
+  // The command applies to every diff, over what single clicks set.
+  await ui.press({ key: 'toggle-d' })
+  expect(await isShown()).toBe(true)
+  await run('hide')
+  expect(await isShown()).toBe(false)
+})
+
+const FULLSCREEN = { columns: 80, rows: 24, isFullscreen: true }
+const MAIN_SCREEN = { columns: 80, rows: 24, isFullscreen: false }
+
+test('nothing is drawn above the prompt', async ($, on) => {
+  on('ui.render', { component: 'AbovePrompt' }, ($, e) => h($.ui.resolve(e).Text, {}, 'engine band') as RenderElement)
+  const ui = await $.ui.mount({
+    plugin: 'hide-diffs',
+    surface: 'terminal',
+    component: 'AbovePrompt',
+    props: { hasSurvey: false, isCollapsed: false, isWorking: false, maxRows: 10, bodyColumns: 80, scroll: { offset: 0, bodyRows: 10 }, view: {} },
+  })
+  expect(await texts(ui)).toEqual(['engine band'])
 })
 
 for (const surface of SURFACES) {
-  test(`${surface}: showing commands unfolds a run with shell calls and no edits`, async ($, on) => {
-    on('store.set', () => ({ value: undefined }))
-    on('ui.render', { component: 'ToolGroup' }, ($, e) =>
-      h($.ui.resolve(e).Text, {}, e.props.isExpanded ? 'expanded' : 'folded') as RenderElement,
-    )
-    const call = (tool: string) => ({ tool, input: {}, isRunning: false, isErrored: false, isInterrupted: false })
-    const groups = {
-      shell: [call('Bash')],
-      powershell: [call('PowerShell'), call('Read')],
-      reads: [call('Read'), call('Grep')],
-      edits: [call('Edit'), call('Bash')],
-    }
-    const mounted = Object.fromEntries(
-      await Promise.all(
-        Object.entries(groups).map(async ([name, calls]) => [
-          name,
-          await $.ui.mount({
-            plugin: 'hide-diffs',
-            surface,
-            component: 'ToolGroup',
-            props: { calls, isActive: false, isExpanded: false },
-          }),
-        ]),
-      ),
-    )
-    const state = async () =>
-      Object.fromEntries(
-        await Promise.all(
-          Object.entries(mounted).map(async ([name, ui]) => [name, (await ui.find({ text: 'expanded' })) ? 'expanded' : 'folded']),
-        ),
-      )
+  for (const compact of [false, true]) {
+    test(`${surface}: a click opens one diff and another shuts it${compact ? ' (compact)' : ''}`, { options: { compact } }, async ($, on) => {
+      on('session.root', () => ({ value: 'C:/repo' }))
+      on('ui.render', { component: 'ToolUse' }, ($, e) => h($.ui.resolve(e).Text, {}, 'Update(a.ts)') as RenderElement)
+      on('ui.render', { component: 'ToolResult' }, ($, e) => h($.ui.resolve(e).Text, {}, 'full diff') as RenderElement)
+      const output = editOutput('C:/repo/a.ts', 6)
+      const mountPair = async (id: string) => ({
+        row: await $.ui.mount({
+          plugin: 'hide-diffs',
+          surface,
+          component: 'ToolUse',
+          props: { tool_use_id: id, tool: 'Edit', input: { file_path: 'C:/repo/a.ts', old_string: 'old' }, isRunning: false, isErrored: false, isInterrupted: false, output },
+        }),
+        result: await $.ui.mount({ plugin: 'hide-diffs', surface, component: 'ToolResult', props: { tool_use_id: id, tool: 'Edit', isErrored: false, output } }),
+      })
+      const a = await mountPair('a')
+      const b = await mountPair('b')
+      expect(await a.result.find({ text: 'full diff' })).toBeUndefined()
 
-    // Diffs hidden, commands folded: everything stays folded.
-    expect(await state()).toEqual({ shell: 'folded', powershell: 'folded', reads: 'folded', edits: 'folded' })
+      await (compact ? a.row : a.result).press({ key: 'toggle-a' })
+      expect(await a.result.find({ text: 'full diff' })).toBeDefined()
+      expect(await a.row.find({ key: 'toggle-a' })).toBeUndefined()
+      expect(await b.result.find({ text: 'full diff' })).toBeUndefined()
 
-    const band = await $.ui.mount({ plugin: 'hide-diffs', surface, component: 'AbovePrompt', props: ABOVE_PROMPT })
-    // A run with edits stays folded: unfolding it would draw its diffs while they are hidden.
-    await band.press({ key: 'toggle-commands' })
-    expect(await state()).toEqual({ shell: 'expanded', powershell: 'expanded', reads: 'folded', edits: 'folded' })
-
-    await band.press({ key: 'toggle-commands' })
-    await band.press({ key: 'toggle-diffs' })
-    expect(await state()).toEqual({ shell: 'folded', powershell: 'folded', reads: 'folded', edits: 'expanded' })
-  })
+      await a.result.press({ key: 'toggle-a' })
+      expect(await a.result.find({ text: 'full diff' })).toBeUndefined()
+    })
+  }
 }
 
-test('terminal: a narrow band moves parts that do not fit onto rows of their own', async ($, on) => {
-  on('tool.call', { tool: 'Edit' }, () => ({ result: editOutput('C:/repo/a.ts', 6) }))
-  on('store.set', () => ({ value: undefined }))
-  await $.tool.call({ tool: 'Edit', file_path: 'C:/repo/a.ts', old_string: 'old', new_string: 'new' })
+test('terminal: a click on a folded command opens its output, and another folds it', async ($, on) => {
+  drawCommand(on)
+  const output = shellOutput('a\n')
+  const row = await $.ui.mount({ plugin: 'hide-diffs', surface: 'terminal', component: 'ToolUse', viewport: FULLSCREEN, props: bashUse({}, { output }) })
+  const result = await $.ui.mount({
+    plugin: 'hide-diffs',
+    surface: 'terminal',
+    component: 'ToolResult',
+    viewport: FULLSCREEN,
+    props: { tool_use_id: 'sh', tool: 'Bash', isErrored: false, output },
+  })
+  expect(await texts(row)).toContain('1 line')
 
-  const rowsAt = async (bodyColumns: number) => {
-    const band = await $.ui.mount({
+  await row.press({ key: 'toggle-sh' })
+  expect(await texts(row)).toEqual(['● Bash(ls)'])
+  expect(await result.find({ text: 'full output' })).toBeDefined()
+
+  await result.press({ key: 'toggle-sh' })
+  expect(await texts(row)).toContain('1 line')
+  expect(await result.find({ text: 'full output' })).toBeUndefined()
+})
+
+test('terminal: a click opens a run with edits or commands, and another folds it', async ($, on) => {
+  on('ui.render', { component: 'ToolGroup' }, ($, e) =>
+    h($.ui.resolve(e).Text, {}, e.props.isExpanded ? 'expanded' : 'folded') as RenderElement,
+  )
+  const call = (tool: string) => ({ tool_use_id: tool, tool, input: {}, isRunning: false, isErrored: false, isInterrupted: false })
+  const mountRun = (tool: string) =>
+    $.ui.mount({
       plugin: 'hide-diffs',
       surface: 'terminal',
-      component: 'AbovePrompt',
-      props: { ...ABOVE_PROMPT, bodyColumns },
+      component: 'ToolGroup',
+      viewport: FULLSCREEN,
+      props: { calls: [call(tool), call('Read')], isActive: false, isExpanded: false },
     })
-    const rows: string[] = []
-    for (let row; (row = await band.find({ key: `band-row-${rows.length}` })); ) rows.push(row.text)
-    await band.unmount()
-    return rows
+  for (const tool of ['Edit', 'Bash', 'PowerShell']) {
+    const run = await mountRun(tool)
+    const key = `toggle-group-${tool}`
+    expect((await run.find({ key }))?.props.label).toBe(tool === 'Edit' ? '🔶' : '▸')
+    await run.press({ key })
+    expect(await run.find({ text: 'expanded' })).toBeDefined()
+    await run.press({ key })
+    expect(await run.find({ text: 'folded' })).toBeDefined()
   }
+  expect(await (await mountRun('Read')).findAll({ type: 'Button' })).toEqual([])
+})
 
-  const diffs = 'Diffs hidden (ctrl+q to show)' // 29 columns
-  const commands = 'Commands folded (alt+q to show)' // 31
-  const files = '1 file (+6 −1) this session' // 27
-  // [width, rows]: ' · ' between two parts on a row takes 3 columns.
-  const cases: [number, string[]][] = [
-    [120, [`${diffs} · ${commands} · ${files}`]],
-    [93, [`${diffs} · ${commands} · ${files}`]],
-    [92, [`${diffs} · ${commands}`, files]],
-    [63, [`${diffs} · ${commands}`, files]],
-    [62, [diffs, `${commands} · ${files}`]],
-    [61, [diffs, `${commands} · ${files}`]],
-    [60, [diffs, commands, files]],
-    [10, [diffs, commands, files]],
-  ]
-  for (const [width, rows] of cases) expect([width, await rowsAt(width)]).toEqual([width, rows])
+test('terminal: off fullscreen no button is drawn, and an expanded view shows everything', async ($, on) => {
+  drawCommand(on)
+  on('session.root', () => ({ value: 'C:/repo' }))
+  const mountEdit = (isExpanded: boolean) =>
+    $.ui.mount({
+      plugin: 'hide-diffs',
+      surface: 'terminal',
+      component: 'ToolResult',
+      viewport: MAIN_SCREEN,
+      props: { tool_use_id: 'm', tool: 'Edit', isErrored: false, isExpanded, output: editOutput('C:/repo/a.ts', 6) },
+    })
+  const mountCommand = (isExpanded: boolean) =>
+    $.ui.mount({
+      plugin: 'hide-diffs',
+      surface: 'terminal',
+      component: 'ToolUse',
+      viewport: MAIN_SCREEN,
+      props: bashUse({}, { output: shellOutput('a\n'), isExpanded }),
+    })
+  const edit = await mountEdit(false)
+  expect(await edit.find({ text: '🔶 Changed a.ts:12 (+6 −1)' })).toBeDefined()
+  expect(await edit.findAll({ type: 'Button' })).toEqual([])
+  const command = await mountCommand(false)
+  expect(await texts(command)).toContain('1 line')
+  expect(await command.findAll({ type: 'Button' })).toEqual([])
+
+  expect(await texts(await mountEdit(true))).toEqual(['full output'])
+  expect(await texts(await mountCommand(true))).toEqual(['● Bash(ls)'])
 })

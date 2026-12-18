@@ -1,7 +1,7 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
 
-import type { CallChanges, CommandOutcome, CommandOutcomes, SessionTally } from '../types'
+import type { CallChanges, CommandOutcome, CommandOutcomes, OpenedRows } from '../types'
 
 type PatchHunk = { newStart?: number; lines: string[] }
 type FileChangeOutput = {
@@ -23,71 +23,60 @@ type ShellOutput = BashOutput & {
   returnCodeInterpretation?: string
 }
 type Change = { added: number; removed: number }
-type TextElement = ReturnType<EngineInterface['ui']['resolve']>['Text']
+type Elements = ReturnType<EngineInterface['ui']['resolve']>
+type TextElement = Elements['Text']
 
 const DIFF_TOOLS = new Set(['Edit', 'Write', 'MultiEdit'])
-const TRACKED_TOOLS = ['Edit', 'Write', 'NotebookEdit', 'Bash'] as const
 // Tools whose runs the transcript folds into one line (`Made 3 edits +33 -5`).
 const FILE_TOOLS = new Set(['Edit', 'Write', 'NotebookEdit'])
 
-// The chord bound to this action in ~/.claude/keybindings.json (ctrl+q) presses the toggle button.
-// A plugin can only borrow an engine action while no engine handler of it is mounted: the diff
-// panel holds app:toggleDiffNoiseFilter whenever the diff has test files, so ctrl+q never reached
-// the button. settings:sortByTokens is only handled inside the /usage dialog.
-const TOGGLE_ACTION = 'settings:sortByTokens'
-const STORE_KEY = 'isHiding'
-const isHiding = atom({ plugin: 'hide-diffs', key: 'isHiding' } as const, true)
-// The second chord (alt+q) folds shell commands; settings:periodWeek is another /usage-only action.
-const COMMANDS_ACTION = 'settings:periodWeek'
-const COMMANDS_STORE_KEY = 'isFoldingCommands'
-// The slash command that sets the diff switch, for when the band (and so the chords) is collapsed.
+// The slash command that sets whether diffs start hidden, for a terminal that reports no clicks.
 const COMMAND = 'diffs'
-const isFoldingCommands = atom({ plugin: 'hide-diffs', key: 'isFoldingCommands' } as const, true)
+// Not `isHiding`, the key the old switch above the prompt saved under: a `false` left there
+// would keep every diff open with no switch on screen to say so.
+const STORE_KEY = 'diffsStartHidden'
+const isHiding = atom({ plugin: 'hide-diffs', key: 'isHiding' } as const, true)
+// The rows the person clicked open (true) or shut (false), by tool_use_id or a run's groupId;
+// a row not listed follows its default.
+const opened = atom({ plugin: 'hide-diffs', key: 'opened' } as const, {} as OpenedRows)
 // Each finished shell call's one-line outcome: a finished row need not carry its result.
 const outcomes = atom({ plugin: 'hide-diffs', key: 'outcomes' } as const, {} as CommandOutcomes)
 const SHELL_TOOLS = new Set(['Bash', 'PowerShell'])
-const tally = atom({ plugin: 'hide-diffs', key: 'tally' } as const, { files: [], added: 0, removed: 0 } as SessionTally)
 // The project root when the session started; paths stay relative to it after `/cd` or a worktree move.
 const startRoot = atom({ plugin: 'hide-diffs', key: 'startRoot' } as const, null as string | null)
 // Each finished call's counts, for the compact line: a live call row need not carry its result.
 const changes = atom({ plugin: 'hide-diffs', key: 'changes' } as const, {} as CallChanges)
 
-// Each switch sets or flips its atom, saves the choice, and returns the words that say what it is now.
 const diffsText = (hiding: boolean) => (hiding ? 'Diffs hidden' : 'Diffs shown')
 
+// Sets the default for every diff, dropping what single clicks set so it applies to all of them.
 async function setDiffs($: EngineInterface, hiding: boolean) {
   await update($, isHiding, () => hiding)
+  await update($, opened, () => ({}))
   await $.store.set(STORE_KEY, hiding)
   return diffsText(hiding)
 }
 
-async function toggleDiffs($: EngineInterface) {
-  return setDiffs($, !(await read($, isHiding)))
+const setOpen = ($: EngineInterface, id: string, open: boolean) => update($, opened, current => ({ ...current, [id]: open }))
+
+async function isDiffOpen($: EngineInterface, id: string) {
+  return (await read($, opened))[id] ?? !(await read($, isHiding))
 }
 
-async function toggleCommands($: EngineInterface) {
-  const nowFolding = await update($, isFoldingCommands, value => !value)
-  await $.store.set(COMMANDS_STORE_KEY, nowFolding)
-  return nowFolding ? 'Commands folded to one line' : 'Commands shown in full'
+// A command starts folded, unless it changed files and diffs start shown.
+async function isCommandOpen($: EngineInterface, id: string, output: ShellOutput | undefined) {
+  return (await read($, opened))[id] ?? (!(await read($, isHiding)) && Boolean(output?.bashEditDiff?.files.length))
 }
 
-// Packs the band's parts, in order, into rows no wider than `columns`, ' · ' between parts
-// on a row. A part wider than a row gets one to itself and wraps there.
-const SEPARATOR = ' · '
-function packRows<T>(parts: { width: number; part: T }[], columns: number): T[][] {
-  const rows: T[][] = []
-  let used = 0
-  for (const { width, part } of parts) {
-    const last = rows[rows.length - 1]
-    if (last && used + SEPARATOR.length + width <= columns) {
-      last.push(part)
-      used += SEPARATOR.length + width
-    } else {
-      rows.push([part])
-      used = width
-    }
-  }
-  return rows
+// Whether a press can land in the transcript: the terminal reports clicks only in fullscreen.
+function isClickable(e: { surface: string; viewport?: { isFullscreen?: boolean } }) {
+  return e.surface !== 'terminal' || e.viewport?.isFullscreen !== false
+}
+
+// A run's key in `opened`: its first call's id, which stays put as calls join the run.
+function groupId(calls: readonly { tool_use_id?: string }[]) {
+  const first = calls[0]?.tool_use_id
+  return first && `group-${first}`
 }
 
 function countChangedLines(hunks: PatchHunk[] = []): Change {
@@ -275,6 +264,15 @@ function commandOutcome(isErrored: boolean, output: unknown): CommandOutcome {
   return { text: result?.returnCodeInterpretation || 'no output', isError: false }
 }
 
+// The line under an opened row that shuts it again.
+function hideControl({ Box, Button }: Pick<Elements, 'Box' | 'Button'>, id: string, label: string, onPress: () => Promise<unknown>) {
+  return (
+    <Box marginLeft={ROW_GUTTER.length}>
+      <Button dimColor key={`toggle-${id}`} label={`▾ ${label}`} onPress={onPress} plain />
+    </Box>
+  )
+}
+
 export const register: Register = (on, options) => {
   // Diffs with this many changed lines or fewer are drawn in full; 0 hides every diff.
   const smallDiffLines = Math.max(0, Number(options.smallDiffLines ?? 5))
@@ -287,7 +285,6 @@ export const register: Register = (on, options) => {
 
   // Restore the last toggle from the store, so it survives restarts, and record the starting root.
   on('session.start', async ($, e, next) => {
-    // The chords only reach the switch while the band above the prompt is open; the command always works.
     await $.command.register({
       name: COMMAND,
       description: 'Hide or show diffs',
@@ -300,12 +297,10 @@ export const register: Register = (on, options) => {
     }
     const saved = await $.store.get(STORE_KEY)
     if (typeof saved === 'boolean') await update($, isHiding, () => saved)
-    const savedFolding = await $.store.get(COMMANDS_STORE_KEY)
-    if (typeof savedFolding === 'boolean') await update($, isFoldingCommands, () => savedFolding)
     return next(e)
   })
 
-  // `/diffs hide` and `/diffs show` set the switch; bare `/diffs` says where it is.
+  // `/diffs hide` and `/diffs show` set the default and apply it to every diff; bare `/diffs` says what it is.
   on('command.run', { command: COMMAND }, async ($, e) => {
     const arg = e.args.trim().toLowerCase()
     const text =
@@ -324,115 +319,47 @@ export const register: Register = (on, options) => {
     return ran
   })
 
-  // Add each finished change to the session tally shown on the switch.
-  on('tool.call', { tool: TRACKED_TOOLS }, async ($, e, next) => {
+  // Record each finished edit's counts for the compact line.
+  on('tool.call', { tool: ['Edit', 'Write'] }, async ($, e, next) => {
     const ran = await next(e)
     if (ran.deny !== undefined || ran.isError) return ran
-
-    const files: string[] = []
-    let change: Change = { added: 0, removed: 0 }
-    if (e.tool === 'Bash') {
-      const diff = (ran.result as BashOutput | undefined)?.bashEditDiff
-      if (!diff) return ran
-      files.push(...diff.files.map(file => file.filePath))
-      change = countChangedLines(diff.files.flatMap(file => file.hunks))
-    } else if (e.tool === 'NotebookEdit') {
-      const output = ran.result as NotebookOutput | undefined
-      if (!output?.notebook_path) return ran
-      files.push(output.notebook_path)
-      change = countNotebookLines(output)
-    } else {
-      const output = ran.result as FileChangeOutput | undefined
-      const changed = output?.filePath ? fileChange(output) : undefined
-      if (!output || !changed) return ran
-      files.push(output.filePath)
-      change = changed
-    }
-
-    await update($, tally, current => ({
-      files: [...new Set([...current.files, ...files])],
-      added: current.added + change.added,
-      removed: current.removed + change.removed,
-    }))
-    await update($, changes, current => ({ ...current, [e.tool_use_id]: change }))
+    const output = ran.result as FileChangeOutput | undefined
+    const change = output?.filePath ? fileChange(output) : undefined
+    if (change) await update($, changes, current => ({ ...current, [e.tool_use_id]: change }))
     return ran
   })
 
-  // A small dim switch above the prompt; it must stay mounted for the chord to reach it.
-  on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
-    if (e.props.hasSurvey) return next(e)
-
-    const hiding = await read($, isHiding)
-    const folding = await read($, isFoldingCommands)
-    const totals = await read($, tally)
-    const { Box, Button, Text } = $.ui.resolve(e)
-    const fileCount = totals.files.length
-    const tallyText = fileCount ? `${fileCount} file${fileCount === 1 ? '' : 's'} ${summarize(totals)} this session` : ''
-    const diffsLabel = hiding ? 'Diffs hidden (ctrl+q to show)' : 'Diffs shown (ctrl+q to hide)'
-    const commandsLabel = folding ? 'Commands folded (alt+q to show)' : 'Commands shown (alt+q to fold)'
-
-    const diffsSwitch = (
-      <Button
-          action={TOGGLE_ACTION}
-          dimColor
-          key="toggle-diffs"
-          label={diffsLabel}
-          onPress={async () => $.ui.toast(await toggleDiffs($))}
-          plain
-        />
-    )
-    const commandsSwitch = (
-      <Button
-          action={COMMANDS_ACTION}
-          dimColor
-          key="toggle-commands"
-          label={commandsLabel}
-          onPress={async () => $.ui.toast(await toggleCommands($))}
-          plain
-        />
-    )
-    // On a narrow terminal a part that does not fit starts a row of its own, rather than the
-    // tally being squeezed into a tall column beside the switches.
-    const parts = [
-      { width: diffsLabel.length, part: diffsSwitch },
-      { width: commandsLabel.length, part: commandsSwitch },
-      ...(tallyText ? [{ width: [...tallyText].length, part: <Text dimColor>{tallyText}</Text> }] : []),
-    ]
-
-    return (
-      <Box flexDirection="column">
-        {packRows(parts, e.props.bodyColumns).map((row, i) => (
-          <Box key={`band-row-${i}`}>
-            {row.flatMap((part, j) => (j ? [<Text dimColor>{SEPARATOR}</Text>, part] : [part]))}
-          </Box>
-        ))}
-      </Box>
-    )
-  })
-
-  // The transcript folds runs of calls into one line; while diffs are shown, unfold runs
-  // with edits so ctrl+q visibly brings every diff back, and while commands are shown,
-  // unfold runs with shell calls (`Ran 2 shell commands`) so alt+q shows each one.
+  // The transcript folds runs of calls into one line. A run with edits or shell calls gets a
+  // mark in its blank indent that opens it, and a line under the open run that folds it again.
   on('ui.render', { component: 'ToolGroup' }, async ($, e, next) => {
     const hasFiles = e.props.calls.some(call => FILE_TOOLS.has(call.tool))
     const hasShell = e.props.calls.some(call => SHELL_TOOLS.has(call.tool))
     if (e.props.isExpanded || (!hasFiles && !hasShell)) return next(e)
-    // Unfold while a switch says to show what the run holds; alt+q shows read-only commands too.
-    // An unfolded run draws its edits' diffs inline, so a run with edits unfolds only while diffs show.
-    const showFiles = hasFiles && !(await read($, isHiding))
-    const showShell = hasShell && !hasFiles && !(await read($, isFoldingCommands))
-    if (showFiles || showShell) return next({ ...e, props: { ...e.props, isExpanded: true } })
-    if (!hasFiles) return next(e)
+    const id = groupId(e.props.calls)
+    const canPress = id !== undefined && isClickable(e)
+    const { Box, Button, Text } = $.ui.resolve(e)
+    const open = (id !== undefined ? (await read($, opened))[id] : undefined) ?? (hasFiles && !(await read($, isHiding)))
 
-    // Folded: lay the icon over the line's blank indent, so the engine's text stays where it is.
+    if (open) {
+      const rows = await next({ ...e, props: { ...e.props, isExpanded: true } })
+      if (!canPress) return rows
+      return (
+        <Box flexDirection="column">
+          {rows}
+          {hideControl({ Box, Button }, id, 'Fold', () => setOpen($, id, false))}
+        </Box>
+      )
+    }
+
+    // Folded: lay the mark over the indent, so the engine's text stays where it is.
     const row = await next(e)
-    if (!icon || e.surface !== 'terminal') return row
-    const { Box, Text } = $.ui.resolve(e)
+    const mark = (hasFiles && icon) || (canPress ? '▸' : '')
+    if (!mark || e.surface !== 'terminal') return row
     return (
       <Box>
         {row}
         <Box position="absolute" bottom={0} left={0}>
-          <Text>{icon}</Text>
+          {canPress ? <Button key={`toggle-${id}`} label={mark} onPress={() => setOpen($, id, true)} plain /> : <Text>{mark}</Text>}
         </Box>
       </Box>
     )
@@ -441,14 +368,15 @@ export const register: Register = (on, options) => {
   // Compact: the counts ride on the call's own line (`● Write(src/a.ts)  (+12 −0)`) and
   // the result line under it is dropped, so each hidden diff takes one line.
   on('ui.render', { component: 'ToolUse' }, async ($, e, next) => {
-    if (!compact || !LABELED_TOOLS.has(e.props.tool)) return next(e)
+    if (!compact || e.props.isExpanded || !LABELED_TOOLS.has(e.props.tool)) return next(e)
     if (e.props.isRunning || e.props.isErrored || e.props.isInterrupted) return next(e)
     const input = e.props.input as { file_path?: unknown; old_string?: unknown } | undefined
-    if (typeof input?.file_path !== 'string' || !(await read($, isHiding))) return next(e)
+    const id = e.props.tool_use_id
+    if (typeof input?.file_path !== 'string' || (await isDiffOpen($, id))) return next(e)
 
     // The row's own result when it carries one, else what the call recorded.
     const root = (await read($, startRoot)) ?? (await $.session.root())
-    const recorded = (await read($, changes))[e.props.tool_use_id]
+    const recorded = (await read($, changes))[id]
     const change =
       describeChange(e.props.tool, e.props.output, root, isSmall)?.change ??
       (recorded && !isSmall(recorded) ? recorded : undefined)
@@ -458,8 +386,13 @@ export const register: Register = (on, options) => {
     // leave its row whole (status dot and all): the counts are laid over its last line.
     const path = shortPath(input.file_path, root)
     const row = await next({ ...e, props: { ...e.props, input: { ...input, file_path: path } } })
-    const { Box, Text } = $.ui.resolve(e)
-    const counts = (
+    const { Box, Button, Text } = $.ui.resolve(e)
+    const counts = isClickable(e) ? (
+      <Button dimColor key={`toggle-${id}`} onPress={() => setOpen($, id, true)} plain>
+        {lead}
+        {coloredSummary(Text, change)}
+      </Button>
+    ) : (
       <Text dimColor>
         {lead}
         {coloredSummary(Text, change)}
@@ -493,19 +426,20 @@ export const register: Register = (on, options) => {
 
   // Folded commands: a finished shell call is one line, `● Bash(cmd…)  ⎿  16 lines`, and its output
   // is dropped; a running one keeps the engine's row as is. Either way the command is cut to one line.
-  // A command whose file changes are on show (ctrl+q) stays whole.
+  // Clicking the outcome opens the command; one whose file changes are on show stays whole.
   on('ui.render', { component: 'ToolUse' }, async ($, e, next) => {
-    if (e.surface !== 'terminal' || !SHELL_TOOLS.has(e.props.tool) || e.props.isInterrupted) return next(e)
+    if (e.surface !== 'terminal' || !SHELL_TOOLS.has(e.props.tool) || e.props.isInterrupted || e.props.isExpanded) return next(e)
     const input = e.props.input as { command?: unknown } | undefined
-    if (typeof input?.command !== 'string' || !(await read($, isFoldingCommands))) return next(e)
+    if (typeof input?.command !== 'string') return next(e)
     const output = e.props.isErrored ? undefined : (e.props.output as ShellOutput | undefined)
-    if (!(await read($, isHiding)) && output?.bashEditDiff?.files.length) return next(e)
+    const id = e.props.tool_use_id
+    if (await isCommandOpen($, id, output)) return next(e)
 
     const width = (e.viewport?.columns ?? 80) - GROUP_INDENT
     const command = input.command.replace(/\s+/g, ' ').trim()
     const head = `● ${e.props.tool}()`
     const outcome =
-      e.props.output !== undefined ? commandOutcome(e.props.isErrored, e.props.output) : (await read($, outcomes))[e.props.tool_use_id]
+      e.props.output !== undefined ? commandOutcome(e.props.isErrored, e.props.output) : (await read($, outcomes))[id]
     if (e.props.isRunning || !outcome) {
       const fitted = fitWidth(command, Math.max(12, width - textWidth(head)))
       return next({ ...e, props: { ...e.props, input: { ...input, command: fitted } } })
@@ -520,65 +454,81 @@ export const register: Register = (on, options) => {
     // Keep the engine's row, so its spacing from the text above and its status dot stay; it is
     // handed no output, so a row in an unfolded group draws none inline. The tail is laid after it.
     const row = await next({ ...e, props: { ...e.props, input: { ...input, command: fitted }, output: undefined } })
-    const { Box, Text } = $.ui.resolve(e)
+    const { Box, Button, Text } = $.ui.resolve(e)
+    const result = [
+      outcome.isError ? <Text color="error">{outcome.text}</Text> : <Text dimColor>{outcome.text}</Text>,
+      ...(change ? [<Text dimColor>{' · '}{lead}{files} {coloredSummary(Text, change)}</Text>] : []),
+    ]
     return (
       <Box>
         {row}
         <Box position="absolute" bottom={0} left={textWidth(`● ${e.props.tool}(${fitted})`)}>
-          <Text dimColor>  ⎿  </Text>
-          {outcome.isError ? <Text color="error">{outcome.text}</Text> : <Text dimColor>{outcome.text}</Text>}
-          {change ? (
-            <Text dimColor>
-              {' · '}
-              {lead}
-              {files} {coloredSummary(Text, change)}
-            </Text>
-          ) : null}
+          <Text dimColor>{ROW_GUTTER}</Text>
+          {isClickable(e) ? (
+            <Button key={`toggle-${id}`} onPress={() => setOpen($, id, true)} plain>
+              {result}
+            </Button>
+          ) : (
+            result
+          )}
         </Box>
       </Box>
     )
   })
 
   on('ui.render', { component: 'ToolResult' }, async ($, e, next) => {
-    // A folded command's row carries its outcome, so its result block is dropped.
-    if (e.surface === 'terminal' && SHELL_TOOLS.has(e.props.tool) && (await read($, isFoldingCommands))) {
-      const output = e.props.isErrored ? undefined : (e.props.output as ShellOutput | undefined)
-      const showsEdits = !(await read($, isHiding)) && output?.bashEditDiff?.files.length
-      if (!output?.interrupted && !showsEdits) {
-        const { Box } = $.ui.resolve(e)
-        return <Box />
-      }
-    }
-    if (e.props.isErrored || !(await read($, isHiding))) return next(e)
-
-    const root = (await read($, startRoot)) ?? (await $.session.root())
-    const hidden = describeChange(e.props.tool, e.props.output, root, isSmall)
-    if (!hidden) return next(e)
-    const { Box, Text } = $.ui.resolve(e)
-
-    // Bash: draw its own output, minus the per-file diff of what the command changed.
-    if (e.props.tool === 'Bash') {
-      const { bashEditDiff: _hidden, ...outputWithoutDiff } = e.props.output as BashOutput
-      const drawn = await next({ ...e, props: { ...e.props, output: outputWithoutDiff } })
+    if (e.props.isExpanded) return next(e)
+    const id = e.props.tool_use_id
+    const { Box, Button, Text } = $.ui.resolve(e)
+    // What was opened, drawn as the engine draws it, with a line under it that shuts it again.
+    const drawOpen = async (label: string) => {
+      const drawn = await next(e)
+      if (!isClickable(e)) return drawn
       return (
         <Box flexDirection="column">
           {drawn}
-          <Text dimColor>
-            {lead}
-            {hidden.what} {coloredSummary(Text, hidden.change)}
-          </Text>
+          {hideControl({ Box, Button }, id, label, () => setOpen($, id, false))}
         </Box>
       )
     }
 
+    // A folded command's row carries its outcome, so its result block is dropped.
+    if (e.surface === 'terminal' && SHELL_TOOLS.has(e.props.tool)) {
+      const output = e.props.isErrored ? undefined : (e.props.output as ShellOutput | undefined)
+      if (output?.interrupted) return next(e)
+      return (await isCommandOpen($, id, output)) ? drawOpen('Hide output') : <Box />
+    }
+    if (e.props.isErrored) return next(e)
+
+    const root = (await read($, startRoot)) ?? (await $.session.root())
+    const hidden = describeChange(e.props.tool, e.props.output, root, isSmall)
+    if (!hidden) return next(e)
+    if (await isDiffOpen($, id)) return drawOpen('Hide diff')
+
     // Compact: an Edit or Write row already carries the counts.
     if (compact && LABELED_TOOLS.has(e.props.tool)) return <Box />
 
-    return (
+    const summary = isClickable(e) ? (
+      <Button dimColor key={`toggle-${id}`} onPress={() => setOpen($, id, true)} plain>
+        {lead}
+        {hidden.what} {coloredSummary(Text, hidden.change)}
+      </Button>
+    ) : (
       <Text dimColor>
         {lead}
         {hidden.what} {coloredSummary(Text, hidden.change)}
       </Text>
+    )
+    if (e.props.tool !== 'Bash') return summary
+
+    // Bash: draw its own output, minus the per-file diff of what the command changed.
+    const { bashEditDiff: _hidden, ...outputWithoutDiff } = e.props.output as BashOutput
+    const drawn = await next({ ...e, props: { ...e.props, output: outputWithoutDiff } })
+    return (
+      <Box flexDirection="column">
+        {drawn}
+        {summary}
+      </Box>
     )
   })
 }
